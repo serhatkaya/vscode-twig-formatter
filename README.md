@@ -2,6 +2,22 @@
 
 Thank you for checking out this project! This VSCode extension has been a valuable tool for developers, but unfortunately, I no longer have the time to maintain it. 
 VSC Market: https://marketplace.visualstudio.com/items?itemName=serhatkaya.twig-formatter
+
+## Inline JavaScript
+
+Run **Format Document** on a Twig file or enable format on save. The formatter uses Prettier for inline JavaScript, including module scripts. It follows the extension's indentation style and tab size.
+
+```twig
+<script>
+    const id = {{ user.id|json_encode|raw }};
+    if (id) {
+        console.log(id);
+    }
+</script>
+```
+
+Twig expressions and standalone Twig control tags are preserved. External scripts, non-JavaScript data blocks, and scripts that cannot be parsed safely (including inline Twig control flow and multiline template literals) are left intact.
+
 ## Contributors Wanted
 
 If you're interested in taking over maintenance, contributing new features, or fixing bugs, your help is greatly appreciated. This project is open to all contributions, whether you're an experienced developer or just getting started with open source.

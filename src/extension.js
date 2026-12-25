@@ -4,32 +4,111 @@ const prettydiff = require("prettydiff");
 const editor = vscode.workspace.getConfiguration("editor");
 const config = vscode.workspace.getConfiguration("twig-formatter");
 
+const prettier = require("prettier/standalone");
+const babel = require("prettier/parser-babel");
+
+// Read complete attributes so data-src and text inside quotes cannot be
+// mistaken for src or type. Dynamic types may render non-JavaScript data.
+function isInlineJavaScript(opening) {
+  const attribute = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+  const attrs = opening.slice(7, -1);
+  let match;
+  while ((match = attribute.exec(attrs))) {
+    const name = match[1].toLowerCase();
+    if (name === "src" || name.includes("{")) return false;
+    if (name === "type") {
+      const type = (match[2] || match[3] || match[4] || "").split(";")[0].trim();
+      if (type && !/^(module|(text|application)\/(java|ecma)script)$/i.test(type)) return false;
+    }
+  }
+  return true;
+}
+
+function formatScript({ block, opening, body, closing }, indent, tabWidth, useTabs, prefix) {
+  if (!body.trim() || !isInlineJavaScript(opening)) return block;
+
+  // Use expressions and standalone statements that the JS parser understands.
+  // Inline control flow can change the grammar, so leave it alone.
+  const twig = [];
+  const masked = body.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g,
+    (tag, offset) => {
+      const expression = tag.startsWith("{{");
+      if (!expression) {
+        const before = body.slice(0, offset).split("\n").pop();
+        const after = body.slice(offset + tag.length).split("\n", 1)[0];
+        if (before.trim() || after.trim()) return tag;
+      }
+      const marker = prefix + twig.length + "x" + (expression ? "" : "();");
+      twig.push({ marker, tag });
+      return marker;
+    });
+
+  // Adding outer indentation inside a multiline literal changes its value.
+  if (/\{[{%#]|\\\r?\n/.test(masked)) return block;
+  const templates = masked.match(/\x60(?:\\.|[^\\\x60])*\x60/g) || [];
+  if (templates.some(value => /[\r\n]/.test(value))) return block;
+
+  let code;
+  try {
+    code = prettier.format(masked, {
+      parser: "babel",
+      plugins: [babel],
+      embeddedLanguageFormatting: "off",
+      tabWidth,
+      useTabs,
+      singleQuote: config.quoteConvert === "single",
+      printWidth: config.wrap > 0 ? config.wrap : 80,
+    }).trimEnd();
+  } catch {
+    return block;
+  }
+
+  const padding = indent + (useTabs ? "\t" : " ".repeat(tabWidth));
+  code = code.replace(/^(?=.)/gm, padding);
+  for (const { marker, tag } of twig) {
+    if (!code.includes(marker)) return block;
+    code = code.replace(marker, () => tag);
+  }
+  return opening + "\n" + code + "\n" + indent + closing;
+}
+
+const scriptBlock = /(<script(?=[\s>])(?:[^"'>]|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/script\s*>)/i;
+
 /* PrettyDiff re-indents multiline values and can parse Twig as separate
  * attributes. Give it single-line tokens and restore the original bytes. */
-function protectEmbeddedCode(source) {
+function protectEmbeddedCode(source, tabWidth, useTabs) {
   let prefix = "twigfmt";
   while (source.includes(prefix)) prefix += "x";
   const values = [];
   const token = value => prefix + (values.push(value) - 1) + "x";
 
-  const script = /<script(?=[\s>])[^>]*>[\s\S]*?<\/script\s*>/;
+  const comment = /<!--[\s\S]*?-->|\{#[\s\S]*?#\}/;
   const attribute = /(\s[^\s"'=<>]+[\t ]*=[\t ]*)("[^"]*"|'[^']*')/;
-  const embedded = new RegExp(script.source + "|" + attribute.source, "gi");
-  const masked = source.replace(embedded, (match, name, quoted) => {
-    if (!name) return "{#" + token(match) + "#}";
+  const embedded = new RegExp([comment, scriptBlock, attribute].map(re => re.source).join("|"), "gi");
+  const masked = source.replace(embedded, (match, opening, body, closing, name, quoted) => {
+    if (!opening && !name) return match;
+    if (opening) {
+      // Empty elements let PrettyDiff align adjacent scripts as sibling tags.
+      const key = token({ block: match, opening, body, closing });
+      return "<" + key + "></" + key + ">";
+    }
     if (!/[\r\n]|\{[{%#]/.test(quoted)) return match;
     return name + quoted[0] + token(quoted) + quoted[0];
   });
 
   function restore(output) {
     const marker = prefix + "(\\d+)x";
-    const pattern = new RegExp("\\{#\\s*" + marker + "\\s*#\\}|([\"'])" + marker + "\\2", "g");
+    const element = "<" + marker + "(?:\\s*/>|>\\s*</" + prefix + "\\1x>)";
+    const pattern = new RegExp(element + "|([\"'])" + marker + "\\2", "g");
     const seen = new Set();
-    const result = output.replace(pattern, (match, scriptId, quote, attrId) => {
+    const result = output.replace(pattern, (match, scriptId, quote, attrId, offset) => {
       const id = scriptId === undefined ? attrId : scriptId;
       seen.add(id);
       const original = values[id];
-      if (scriptId !== undefined) return original;
+      if (scriptId !== undefined) {
+        const line = output.slice(output.lastIndexOf("\n", offset) + 1, offset);
+        return formatScript(original, line.match(/^[\t ]*/)[0], tabWidth, useTabs, prefix);
+      }
       const body = original.slice(1, -1);
       return body.includes(quote) ? original : quote + body + quote;
     });
@@ -50,12 +129,13 @@ function prettyDiff(document, range) {
     tabSize = config.tabSize;
   }
 
+  const tabWidth = Number.isInteger(tabSize) && tabSize > 0 ? tabSize : 4;
   if (config.indentStyle == "tab") {
     tabSize = 0;
     indentChar = "\t";
   }
 
-  const { masked, restore } = protectEmbeddedCode(document.getText(range));
+  const { masked, restore } = protectEmbeddedCode(document.getText(range), tabWidth, indentChar === "\t");
   options.source = masked;
   options.mode = "beautify";
   options.language = "html";
