@@ -4,6 +4,40 @@ const prettydiff = require("prettydiff");
 const editor = vscode.workspace.getConfiguration("editor");
 const config = vscode.workspace.getConfiguration("twig-formatter");
 
+/* PrettyDiff re-indents multiline values and can parse Twig as separate
+ * attributes. Give it single-line tokens and restore the original bytes. */
+function protectEmbeddedCode(source) {
+  let prefix = "twigfmt";
+  while (source.includes(prefix)) prefix += "x";
+  const values = [];
+  const token = value => prefix + (values.push(value) - 1) + "x";
+
+  const script = /<script(?=[\s>])[^>]*>[\s\S]*?<\/script\s*>/;
+  const attribute = /(\s[^\s"'=<>]+[\t ]*=[\t ]*)("[^"]*"|'[^']*')/;
+  const embedded = new RegExp(script.source + "|" + attribute.source, "gi");
+  const masked = source.replace(embedded, (match, name, quoted) => {
+    if (!name) return "{#" + token(match) + "#}";
+    if (!/[\r\n]|\{[{%#]/.test(quoted)) return match;
+    return name + quoted[0] + token(quoted) + quoted[0];
+  });
+
+  function restore(output) {
+    const marker = prefix + "(\\d+)x";
+    const pattern = new RegExp("\\{#\\s*" + marker + "\\s*#\\}|([\"'])" + marker + "\\2", "g");
+    const seen = new Set();
+    const result = output.replace(pattern, (match, scriptId, quote, attrId) => {
+      const id = scriptId === undefined ? attrId : scriptId;
+      seen.add(id);
+      const original = values[id];
+      if (scriptId !== undefined) return original;
+      const body = original.slice(1, -1);
+      return body.includes(quote) ? original : quote + body + quote;
+    });
+    return seen.size === values.length ? result : source;
+  }
+  return { masked, restore };
+}
+
 function prettyDiff(document, range) {
   const result = [];
   let prettiedOutput = "";
@@ -21,12 +55,8 @@ function prettyDiff(document, range) {
     indentChar = "\t";
   }
 
-  const regex = /<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi;
-  let sourceCode = document.getText(range);
-  const commentedScripts = sourceCode.replace(regex, "{#!-- $& --!#}");
-
-  // Set configuration
-  options.source = commentedScripts;
+  const { masked, restore } = protectEmbeddedCode(document.getText(range));
+  options.source = masked;
   options.mode = "beautify";
   options.language = "html";
   options.lexer = "markup";
@@ -61,7 +91,7 @@ function prettyDiff(document, range) {
   options.preserve_comment = config.preserveComment;
   options.quote_convert = config.quoteConvert;
   options.space = config.space;
-  options.space_close = config.spaceSlose;
+  options.space_close = config.spaceClose;
   options.tag_merge = config.tagMerge;
   options.tag_sort = config.tagSort;
   options.ternary_line = config.ternaryLine;
@@ -72,7 +102,7 @@ function prettyDiff(document, range) {
 
   prettiedOutput = prettydiff();
 
-  let modifiedSourceCode = prettiedOutput.replace(/{#!--| --!#}/g, "");
+  const modifiedSourceCode = restore(prettiedOutput);
 
   options.end = 0;
   options.start = 0;

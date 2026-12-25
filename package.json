@@ -2,7 +2,7 @@
   "name": "twig-formatter",
   "displayName": "Twig Formatter",
   "description": "Formatter for Twig",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "serhatkaya",
   "license": "MIT",
   "author": {
@@ -307,7 +307,8 @@
     "esbuild-base": "esbuild ./src/extension.js --bundle --outfile=extension/index.js --external:vscode --format=cjs --platform=node",
     "esbuild": "npm run esbuild-base -- --sourcemap",
     "esbuild-watch": "npm run esbuild-base -- --sourcemap --watch",
-    "test-compile": "tsc -p ./"
+    "test-compile": "tsc -p ./",
+    "test": "node --test"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.1",
