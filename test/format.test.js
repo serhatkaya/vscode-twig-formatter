@@ -108,3 +108,45 @@ test("range formatting protects scripts and attributes together", () => {
   assert.ok(edits[0].includes('data-id="{{ id }}"'));
   assert.ok(edits[0].includes('<script>run("$&")</script>'));
 });
+
+test("both providers return no edits and skip prettydiff when formatting is false", () => {
+  const source = "<div><p>{{ label }}</p></div>";
+  const lines = source.split("\n");
+  const document = {
+    getText: () => source,
+    lineCount: lines.length,
+    lineAt: i => ({ text: lines[i] }),
+  };
+  const range = {
+    start: new Position(0, 0),
+    end: { character: source.length, translate: () => new Position(0, source.length) },
+  };
+  let calls = 0;
+  const stubPrettyDiff = Object.assign(
+    () => {
+      calls++;
+      return "<div>\n    <p>{{ label }}</p>\n</div>";
+    },
+    { options: {} }
+  );
+  const disabledConfig = { ...config, formatting: false };
+  let docProvider, rngProvider;
+  const stubVscode = {
+    ...vscode,
+    languages: {
+      registerDocumentFormattingEditProvider(_, handler) { docProvider = handler; },
+      registerDocumentRangeFormattingEditProvider(_, handler) { rngProvider = handler; },
+    },
+    workspace: { getConfiguration: name => name === "editor" ? { tabSize: 4 } : disabledConfig },
+  };
+  const ext = {};
+  vm.runInNewContext(fs.readFileSync(entry, "utf8"), {
+    exports: ext,
+    require: name => name === "vscode" ? stubVscode : name === "prettydiff" ? stubPrettyDiff : require(name),
+  });
+  ext.activate({ subscriptions: [] });
+
+  assert.deepEqual(Array.from(docProvider.provideDocumentFormattingEdits(document)), []);
+  assert.deepEqual(Array.from(rngProvider.provideDocumentRangeFormattingEdits(document, range)), []);
+  assert.equal(calls, 0);
+});
