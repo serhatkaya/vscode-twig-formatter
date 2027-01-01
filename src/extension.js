@@ -40,6 +40,9 @@ function protectEmbeddedCode(source) {
 
 function prettyDiff(document, range) {
   const result = [];
+  if (config.formatting === false) {
+    return result;
+  }
   let prettiedOutput = "";
   let options = prettydiff.options;
 
